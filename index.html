@@ -1,0 +1,110 @@
+<!--
+  ╔═══════════════════════════════════════════════╗
+  ║  GAMEZONE VISITOR TRACKER                     ║
+  ║  Paste this snippet before </body> in your    ║
+  ║  public GameZone site HTML                    ║
+  ╚═══════════════════════════════════════════════╝
+  
+  SETUP:
+  1. Open the Admin Panel → Settings → JSONbin Storage
+  2. Enter your Master Key and Visitors Bin ID
+  3. Copy those same values into the CONFIG block below
+-->
+<script>
+(async function() {
+  // ──────────────────────────────────────────────
+  //  CONFIG  ← fill these in
+  // ──────────────────────────────────────────────
+  const MASTER_KEY   = '$2a$10$O0q7zK4Eqi.Dh0wAXlvIe.xKAqzVt6boSxxLDewnZZc3HlkvmNkcC';
+  const VISITORS_BIN = '6a119b146610dd3ae891c0d4';
+  const GAMES_BIN    = '6a104793ee5a733b12ffed85';
+  // ──────────────────────────────────────────────
+
+  const BIN = 'https://api.jsonbin.io/v3/b';
+
+  async function binGET(id) {
+    const r = await fetch(`${BIN}/${id}/latest`, {
+      headers:{ 'X-Master-Key': MASTER_KEY, 'X-Bin-Meta': false }
+    });
+    return r.ok ? r.json() : null;
+  }
+  async function binPUT(id, data) {
+    await fetch(`${BIN}/${id}`, {
+      method:'PUT',
+      headers:{ 'Content-Type':'application/json', 'X-Master-Key': MASTER_KEY },
+      body: JSON.stringify(data)
+    });
+  }
+
+  // ── 1. Detect device type ──
+  function getDevice() {
+    const ua = navigator.userAgent;
+    if(/Mobi|Android/i.test(ua)) return 'Mobile';
+    if(/Tablet|iPad/i.test(ua)) return 'Tablet';
+    return 'Desktop';
+  }
+
+  // ── 2. Get IP + geolocation via ip-api.com (free, no key needed) ──
+  let geoData = {};
+  try {
+    const geo = await fetch('https://ip-api.com/json/?fields=status,country,countryCode,city,isp,query');
+    if(geo.ok) {
+      const j = await geo.json();
+      if(j.status==='success') {
+        geoData = {
+          ip: j.query,
+          country: j.country,
+          countryCode: j.countryCode,
+          city: j.city,
+          isp: j.isp,
+          // Convert country code to flag emoji
+          flag: j.countryCode
+            ? String.fromCodePoint(...[...j.countryCode].map(c=>0x1F1E6-65+c.charCodeAt(0)))
+            : ''
+        };
+      }
+    }
+  } catch(e) { /* geolocation failed silently */ }
+
+  // ── 3. Build visitor record ──
+  const record = {
+    ...geoData,
+    page: location.pathname,
+    referrer: document.referrer || 'direct',
+    device: getDevice(),
+    ua: navigator.userAgent.slice(0,100),
+    ts: Date.now()
+  };
+
+  // ── 4. Save to JSONbin ──
+  try {
+    const current = await binGET(VISITORS_BIN);
+    const visitors = (current && current.visitors) ? current.visitors : [];
+    visitors.push(record);
+    // Keep only last 500 visitors to stay within JSONbin limits
+    const trimmed = visitors.slice(-500);
+    await binPUT(VISITORS_BIN, { visitors: trimmed });
+  } catch(e) { /* silent fail */ }
+
+  // ── 5. Track game clicks — intercept download buttons ──
+  document.querySelectorAll('.download-btn').forEach(btn => {
+    btn.addEventListener('click', async function() {
+      const card = this.closest('.card');
+      if(!card) return;
+      const gameName = card.querySelector('h3')?.textContent?.trim();
+      if(!gameName) return;
+      try {
+        const current = await binGET(GAMES_BIN);
+        if(!current || !current.games) return;
+        const games = current.games;
+        const idx = games.findIndex(g => g.name === gameName);
+        if(idx > -1) {
+          games[idx].clicks = (games[idx].clicks || 0) + 1;
+          await binPUT(GAMES_BIN, { games });
+        }
+      } catch(e) { /* silent */ }
+    });
+  });
+
+})();
+ </script>
